@@ -135,3 +135,42 @@ def test_chat_model_request_payload_applies_disabled_thinking_policy():
 
     assert payload["extra_body"]["thinking"]["type"] == "disabled"
     assert "reasoning_content" not in payload["messages"][0]
+
+
+def test_split_tool_arguments_remain_valid_after_stream_merge():
+    model = DeepSeekChatModel.model_construct(model_name="deepseek-v4-pro", model_kwargs={},
+                                              output_version=None, reasoning_content_policy="auto")
+    parts = []
+    for i, arguments in enumerate(['{"order_id":', '"demo-42"}']):
+        function = {"arguments": arguments}
+        tool = {"index": 0, "function": function}
+        if i == 0:
+            function["name"] = "lookup_order"
+            tool.update(id="call_42", type="function")
+        chunk = {"model": "deepseek-v4-pro", "choices": [{"index": 0,
+                 "delta": {"role": "assistant", "tool_calls": [tool]}}]}
+        parts.append(model._convert_chunk_to_generation_chunk(chunk, AIMessageChunk, {}).message)
+    call = (parts[0] + parts[1]).tool_calls[0]
+    assert (call["id"], call["name"], call["args"]) == ("call_42", "lookup_order", {"order_id": "demo-42"})
+
+
+def test_provider_result_replays_reasoning_only_for_assistant_tool_turn():
+    from langchain_core.messages import ToolMessage
+    import pytest
+
+    model = DeepSeekChatModel.model_construct(
+        model_name="deepseek-v4-pro", model_kwargs={}, output_version=None,
+        reasoning_content_policy="auto",
+    )
+    response = {"choices": [{"message": {"role": "assistant", "content": "",
+                "reasoning_content": "inspect the order",
+                "tool_calls": [{"type": "function", "id": "c1",
+                                "function": {"name": "lookup", "arguments": "{}"}}]},
+                "finish_reason": "tool_calls"}]}
+    message = model._create_chat_result(response).generations[0].message
+    history = [HumanMessage(content="lookup"), message, ToolMessage(content="found", tool_call_id="c1")]
+    payload = model._get_request_payload(history)["messages"]
+    assert payload[1]["reasoning_content"] == "inspect the order"
+    assert payload[2]["tool_call_id"] == "c1"
+    with pytest.raises(ValueError, match="upstream unavailable"):
+        model._create_chat_result({"error": "upstream unavailable", "choices": None})

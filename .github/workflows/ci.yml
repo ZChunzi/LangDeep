@@ -75,7 +75,7 @@ jobs:
       - name: Install package
         run: |
           python -m pip install --upgrade pip setuptools wheel build
-          python -m pip install -e ".[dev]"
+          python -m pip install -e ".[dev,mcp]"
 
       - name: Pytest coverage
         run: |
@@ -86,3 +86,26 @@ jobs:
         with:
           name: coverage-xml
           path: coverage.xml
+
+  compatibility:
+    name: Agent contracts (${{ matrix.dependencies }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        dependencies: [baseline, latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install and record dependency versions
+        run: |
+          if [ "${{ matrix.dependencies }}" = baseline ]; then
+            python -m pip install -e ".[dev]" langgraph==1.2.23 langchain-openai==1.8.4
+          else
+            python -m pip install -e ".[dev]"
+          fi
+          python --version
+          python -m pip show langgraph langchain-openai
+      - name: Check orchestration and provider contracts
+        run: python -m pytest tests/test_orchestrator.py tests/test_orchestrator_edge.py tests/test_deepseek_adapter.py

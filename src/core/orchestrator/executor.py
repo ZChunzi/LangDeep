@@ -72,6 +72,59 @@ class TaskRunner(ABC):
         ...
 
 
+class ApprovedOperationRunner(TaskRunner):
+    """Dispatch explicitly registered business actions with durable approvals.
+
+    Configure one runner per process store. Handlers receive (operation_key, proposal).
+    A caller resubmits the original plan with the same process_id after approval.
+    """
+
+    def __init__(self, store, handlers, *, recovery_modes=None, lookups=None, fallback=None):
+        self.store = store
+        self.handlers = dict(handlers)
+        self.modes = dict(recovery_modes or {})
+        self.lookups = dict(lookups or {})
+        self.fallback = fallback
+
+    def handles(self, task):
+        return task.get("agent") in self.handlers
+
+    @staticmethod
+    def operation_key(process_id, task_id):
+        import json
+        return json.dumps([process_id, task_id], separators=(",", ":"))
+
+    def run(self, task, clean_messages, state, previous_results):
+        import json
+        from ..process import ReconciliationRequired
+
+        if not self.handles(task):
+            if self.fallback is None:
+                return err("No handler registered for this task")
+            return self.fallback.run(task, clean_messages, state, previous_results)
+        context = state.get("task_context") or {}
+        pid = context.get("process_id")
+        if not pid or self.store.get_process(pid) is None:
+            return err("A persisted process_id is required")
+        name = task["agent"]
+        key = self.operation_key(pid, task["id"])
+        proposal = {"action": name, "input": task.get("input", {}),
+                    "plan_version": context.get("plan_version", 1)}
+        self.store.propose(key, proposal, mode=self.modes.get(name, "manual"))
+        if self.store.operation(key)["status"] == "pending":
+            return waiting_confirmation(task, "operation_requires_approval")
+        try:
+            receipt = self.store.execute(key, self.handlers[name], lookup=self.lookups.get(name))
+        except ReconciliationRequired:
+            return waiting_confirmation(task, "operation_requires_reconciliation")
+        return ok(json.dumps(receipt, sort_keys=True))
+
+    async def arun(self, task, clean_messages, state, previous_results):
+        if not self.handles(task) and self.fallback is not None:
+            return await self.fallback.arun(task, clean_messages, state, previous_results)
+        return await asyncio.to_thread(self.run, task, clean_messages, state, previous_results)
+
+
 class RetryTaskRunner(TaskRunner):
     """Executes a task via the agent registry with exponential-backoff retry.
 
@@ -384,7 +437,7 @@ class Executor:
             results = {}
             for task in tasks:
                 tid = task.get("id", "unknown")
-                confirmation = _confirmation_required(task)
+                confirmation = _confirmation_required(task, self._runner)
                 if confirmation:
                     results[tid] = confirmation
                     self._record_confirmation_wait(task)
@@ -457,7 +510,7 @@ def _threaded_batch(
     futures = {}
     results = {}
     for task in tasks:
-        confirmation = _confirmation_required(task)
+        confirmation = _confirmation_required(task, runner)
         if confirmation:
             results[task.get("id", "unknown")] = confirmation
             continue
@@ -478,7 +531,7 @@ async def _async_batch(
 
     async def bounded(task):
         async with sem:
-            confirmation = _confirmation_required(task)
+            confirmation = _confirmation_required(task, runner)
             if confirmation:
                 return confirmation
             return await runner.arun(task, clean_msgs, state, previous)
@@ -533,8 +586,8 @@ def _dependencies_satisfied(task: Dict, results: Dict[str, Any]) -> bool:
     return all(dep in results and results[dep].get("success", False) for dep in (task.get("depends_on") or []))
 
 
-def _confirmation_required(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    if task.get("requires_confirmation"):
+def _confirmation_required(task: Dict[str, Any], runner=None) -> Optional[Dict[str, Any]]:
+    if task.get("requires_confirmation") and not (isinstance(runner, ApprovedOperationRunner) and runner.handles(task)):
         return waiting_confirmation(task, "task_requires_confirmation")
 
     for tool_name in task.get("tools") or []:

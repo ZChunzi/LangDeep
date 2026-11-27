@@ -40,6 +40,7 @@ google-genai = ["langchain-google-genai"]
 vertexai = ["langchain-google-vertexai"]
 ollama = ["langchain-ollama"]
 redis = ["redis>=5.0"]
+mcp = ["mcp>=1.12,<2", "jsonschema>=4.18"]
 server = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.27",

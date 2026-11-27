@@ -954,6 +954,10 @@ class FlowOrchestrator:
             return
 
         snapshot = _build_process_snapshot(state)
+        save_snapshot = getattr(self._process_manager, "save_workflow_snapshot", None)
+        if save_snapshot is not None:
+            save_snapshot(process_id, snapshot, _has_waiting_confirmation(state))
+            return
         try:
             if _has_waiting_confirmation(state):
                 process = self._process_manager.await_human(process_id, snapshot=snapshot)

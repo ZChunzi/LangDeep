@@ -26,3 +26,30 @@ metrics summaries.
 To adapt this demo for a real provider, replace `support_demo_mock_chat` with
 your production model registration and keep the same agent, tool, memory, and
 policy structure.
+
+## Refund recovery and MCP order lookup
+
+Install the development and MCP extras on Python 3.12 and run from the repository root.
+
+```bash
+python -m pip install -e ".[dev,mcp]"
+python -m pytest tests/test_refund_recovery.py tests/test_mcp_stdio.py
+python examples/customer_service_demo/evaluate.py --repeats 3
+```
+
+The evaluator starts an independent stdio MCP order server and uses separate SQLite
+files for workflow state and the simulated payment provider. It checks order lookup,
+approval followed by a crash after payment, and recovery from an MCP deadline.
+Each trial gets an empty directory. Simulated approvals count as interventions.
+The JSON report includes raw trials and nearest-rank P95 timings, including subprocess startup.
+
+For a workflow integration, pass the same SQLiteProcessManager to FlowOrchestrator
+and ApprovedOperationRunner. Register trusted handlers by agent name and retain the
+process ID and original plan. An authorized host reads the proposal with
+`store.operation(runner.operation_key(process_id, task_id))`, checks its parameters,
+and passes the key, displayed digest and authenticated reviewer ID to `store.approve`.
+Resubmit with the original process ID, task ID and plan version. Register
+`idempotent` only when the external service enforces deduplication for the supplied key.
+In lookup mode, an unknown outcome remains pending verification. An authorized operator
+can record a verified receipt with `store.reconcile`. See
+`test_approved_operation_via_orchestrator` for the complete invocation.

@@ -425,3 +425,58 @@ def test_error_on_invoke():
         assert False, "Should raise"
     except OrchestrationError:
         pass
+
+
+def test_durable_confirmation_contract_across_entrypoints(tmp_path):
+    from langdeep.core.process import SQLiteProcessManager
+
+    manager = SQLiteProcessManager(tmp_path / "contract.db")
+    snapshots = []
+    for mode in ("invoke", "ainvoke", "astream"):
+        process = manager.create("approval")
+        flow = orch(routing_strategy=ToPlanner(), process_manager=manager)
+        args = {"context": {"process_id": process.pid},
+                "workflow_plan": [{"id": "refund", "agent": "test_echo", "requires_confirmation": True}]}
+        if mode == "invoke":
+            flow.invoke("refund", **args)
+        elif mode == "ainvoke":
+            asyncio.run(flow.ainvoke("refund", **args))
+        else:
+            async def consume():
+                return [name async for update in flow.astream("refund", **args) for name in update]
+            assert asyncio.run(consume()) == ["supervisor", "planner", "executor", "aggregator"]
+        saved = SQLiteProcessManager(manager.path).get_process(process.pid)
+        assert saved.state == ProcessState.AWAITING_HUMAN
+        snapshots.append((saved.snapshot["workflow_plan"], saved.snapshot["agent_results"]))
+    assert snapshots[0] == snapshots[1] == snapshots[2]
+
+
+def test_approved_operation_via_orchestrator(tmp_path):
+    from langdeep.core.orchestrator import ApprovedOperationRunner
+    from langdeep.core.process import SQLiteProcessManager
+
+    calls = []
+    def refund(key, proposal):
+        calls.append(key)
+        return {"amount": proposal["input"]["amount"]}
+
+    store = SQLiteProcessManager(tmp_path / "process.db")
+    process = store.create("refund")
+    plan = [{"id": "refund-1", "agent": "test_echo", "requires_confirmation": True, "input": {"amount": 12}}]
+    args = {"workflow_plan": plan, "context": {"process_id": process.pid, "plan_version": 3}}
+    def workflow(store):
+        runner = ApprovedOperationRunner(store, {"test_echo": refund}, recovery_modes={"test_echo": "idempotent"})
+        return orch(routing_strategy=ToPlanner(), process_manager=store, task_runner=runner)
+    first = workflow(store).invoke("refund", **args)
+    assert first["workflow_plan"][0]["status"] == "waiting_confirmation"
+    assert not calls
+    reopened = SQLiteProcessManager(store.path)
+    key = ApprovedOperationRunner.operation_key(process.pid, "refund-1")
+    proposal = reopened.operation(key)
+    assert proposal["proposal"]["plan_version"] == 3
+    reopened.approve(key, proposal["digest"], "supervisor")
+    second = asyncio.run(workflow(reopened).ainvoke("refund", **args))
+    assert second["workflow_plan"][0]["status"] == "completed"
+    workflow(reopened).invoke("refund", **args)
+    assert calls == [key]
+    assert reopened.get_process(process.pid).state == ProcessState.ACTIVE

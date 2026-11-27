@@ -33,6 +33,10 @@ class ToolExecutionPolicy:
         "workspace_dir",
     )
 
+    def validate(self, tool_name, metadata, tool_input, *, confirmed=False):
+        """Apply the same pre-dispatch checks to local and remote tools."""
+        _validate_tool_policy(tool_name, metadata, self, tool_input, confirmed)
+
     def resolved_workspace_roots(self) -> List[Path]:
         return [Path(root).expanduser().resolve() for root in self.workspace_roots]
 
@@ -131,7 +135,7 @@ class PolicyAwareTool(BaseTool):
                 "langdeep.tool",
                 {"langdeep.tool": self.name, "langdeep.mode": "sync"},
             ) as span:
-                _validate_tool_policy(self.name, self.tool_metadata, self.policy, tool_input, confirmed)
+                self.policy.validate(self.name, self.tool_metadata, tool_input, confirmed=confirmed)
                 result = _call_with_timeout(self.name, self.tool_metadata, call)
                 span.set_attribute("langdeep.status", "success")
             self._audit(started, success=True, confirmed=confirmed)
@@ -147,7 +151,7 @@ class PolicyAwareTool(BaseTool):
                 "langdeep.tool",
                 {"langdeep.tool": self.name, "langdeep.mode": "async"},
             ) as span:
-                _validate_tool_policy(self.name, self.tool_metadata, self.policy, tool_input, confirmed)
+                self.policy.validate(self.name, self.tool_metadata, tool_input, confirmed=confirmed)
                 result = await _acall_with_timeout(self.name, self.tool_metadata, call)
                 span.set_attribute("langdeep.status", "success")
             self._audit(started, success=True, confirmed=confirmed)

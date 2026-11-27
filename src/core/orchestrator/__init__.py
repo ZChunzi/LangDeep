@@ -5,7 +5,7 @@ from .orchestrator import FlowOrchestrator
 # Extension point ABCs — import and subclass to customise behaviour
 from .router import RoutingStrategy, KeywordRoutingStrategy
 from .planner import PlanGenerator, LLMPlanGenerator, FallbackPlanGenerator
-from .executor import TaskRunner, RetryTaskRunner, ok, err
+from .executor import ApprovedOperationRunner, TaskRunner, RetryTaskRunner, ok, err
 from .aggregator import ResultMerger, LLMMerger, ConcatMerger
 
 __all__ = [
@@ -17,6 +17,7 @@ __all__ = [
     "LLMPlanGenerator",
     "FallbackPlanGenerator",
     "TaskRunner",
+    "ApprovedOperationRunner",
     "RetryTaskRunner",
     "ResultMerger",
     "LLMMerger",

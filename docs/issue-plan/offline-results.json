@@ -1,0 +1,101 @@
+{
+  "mode": "offline",
+  "versions": {
+    "langdeep": "2.0.17",
+    "langgraph": "1.2.24",
+    "mcp": "1.30.0"
+  },
+  "model": null,
+  "model_cost": null,
+  "summary": {
+    "approved_refund": {
+      "n": 3,
+      "success_rate": 1.0,
+      "p95_seconds": 3.972
+    },
+    "order_lookup": {
+      "n": 3,
+      "success_rate": 1.0,
+      "p95_seconds": 0.895
+    },
+    "timeout_recovery": {
+      "n": 3,
+      "success_rate": 1.0,
+      "p95_seconds": 0.788
+    }
+  },
+  "trials": [
+    {
+      "scenario": "order_lookup",
+      "success": true,
+      "duplicate_writes": 0,
+      "simulated_approvals": 0,
+      "elapsed_seconds": 0.895,
+      "error": null
+    },
+    {
+      "scenario": "order_lookup",
+      "success": true,
+      "duplicate_writes": 0,
+      "simulated_approvals": 0,
+      "elapsed_seconds": 0.566,
+      "error": null
+    },
+    {
+      "scenario": "order_lookup",
+      "success": true,
+      "duplicate_writes": 0,
+      "simulated_approvals": 0,
+      "elapsed_seconds": 0.414,
+      "error": null
+    },
+    {
+      "scenario": "approved_refund",
+      "success": true,
+      "duplicate_writes": 0,
+      "simulated_approvals": 1,
+      "elapsed_seconds": 3.972,
+      "error": null
+    },
+    {
+      "scenario": "approved_refund",
+      "success": true,
+      "duplicate_writes": 0,
+      "simulated_approvals": 1,
+      "elapsed_seconds": 3.906,
+      "error": null
+    },
+    {
+      "scenario": "approved_refund",
+      "success": true,
+      "duplicate_writes": 0,
+      "simulated_approvals": 1,
+      "elapsed_seconds": 3.854,
+      "error": null
+    },
+    {
+      "scenario": "timeout_recovery",
+      "success": true,
+      "duplicate_writes": 0,
+      "simulated_approvals": 0,
+      "elapsed_seconds": 0.788,
+      "error": null
+    },
+    {
+      "scenario": "timeout_recovery",
+      "success": true,
+      "duplicate_writes": 0,
+      "simulated_approvals": 0,
+      "elapsed_seconds": 0.767,
+      "error": null
+    },
+    {
+      "scenario": "timeout_recovery",
+      "success": true,
+      "duplicate_writes": 0,
+      "simulated_approvals": 0,
+      "elapsed_seconds": 0.744,
+      "error": null
+    }
+  ]
+}
