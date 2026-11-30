@@ -96,7 +96,7 @@ class ApprovedOperationRunner(TaskRunner):
 
     def run(self, task, clean_messages, state, previous_results):
         import json
-        from ..process import ReconciliationRequired
+        from ..process import ProcessState, ReconciliationRequired, SQLiteProcessManager
 
         if not self.handles(task):
             if self.fallback is None:
@@ -104,18 +104,29 @@ class ApprovedOperationRunner(TaskRunner):
             return self.fallback.run(task, clean_messages, state, previous_results)
         context = state.get("task_context") or {}
         pid = context.get("process_id")
-        if not pid or self.store.get_process(pid) is None:
+        process = self.store.get_process(pid) if pid else None
+        if process is None:
             return err("A persisted process_id is required")
+        if process.state in {ProcessState.SUSPENDED, ProcessState.TERMINATED}:
+            return err(f"Process is {process.state.value}")
         name = task["agent"]
         key = self.operation_key(pid, task["id"])
         proposal = {"action": name, "input": task.get("input", {}),
                     "plan_version": context.get("plan_version", 1)}
-        self.store.propose(key, proposal, mode=self.modes.get(name, "manual"))
+        mode = self.modes.get(name, "manual")
+        self.store.propose(key, proposal, mode=mode)
         if self.store.operation(key)["status"] == "pending":
             return waiting_confirmation(task, "operation_requires_approval")
         try:
-            receipt = self.store.execute(key, self.handlers[name], lookup=self.lookups.get(name))
+            options = {"lookup": self.lookups.get(name)}
+            if isinstance(self.store, SQLiteProcessManager):
+                options["process_id"] = pid
+            receipt = self.store.execute(key, self.handlers[name], **options)
         except ReconciliationRequired:
+            return waiting_confirmation(task, "operation_requires_reconciliation")
+        except (TimeoutError, ConnectionError):
+            if mode == "idempotent":
+                raise
             return waiting_confirmation(task, "operation_requires_reconciliation")
         return ok(json.dumps(receipt, sort_keys=True))
 

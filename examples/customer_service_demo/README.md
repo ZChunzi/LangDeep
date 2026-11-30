@@ -53,3 +53,10 @@ Resubmit with the original process ID, task ID and plan version. Register
 In lookup mode, an unknown outcome remains pending verification. An authorized operator
 can record a verified receipt with `store.reconcile`. See
 `test_approved_operation_via_orchestrator` for the complete invocation.
+
+A pause or termination committed before the durable dispatch claim prevents the
+payment handler from starting. A payment already claimed may finish and record
+its receipt. If a manual or lookup-mode payment loses its reply, the runner
+marks the task as waiting for reconciliation. The offline report checks the
+order, amount, currency, approval, terminal operation state, and recovered
+receipt against the independent payment ledger.

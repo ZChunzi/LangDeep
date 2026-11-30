@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+from copy import deepcopy
 
 from ..audit import AuditEvent
 from ..errors import ToolPolicyError
@@ -39,12 +40,17 @@ class MCPStdioAdapter(ProtocolAdapter):
         return asyncio.run(self.ainvoke(request))
 
     async def ainvoke(self, request):
+        # Policy, transport, and audit must refer to the same invocation even when
+        # a caller reuses its request object while authorization or I/O is pending.
+        request = deepcopy(request)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.timeout
         outcome = "failed"
         tool = request.payload.get("name") if request.operation == "tools/call" else None
         try:
             allowed = self.can_handle(request) and self.authorize(request)
             if inspect.isawaitable(allowed):
-                allowed = await allowed
+                allowed = await asyncio.wait_for(allowed, timeout=deadline - loop.time())
             if allowed is not True:
                 outcome = "denied"
                 return ProtocolResponse.failure("Access denied", status_code=403)
@@ -52,9 +58,12 @@ class MCPStdioAdapter(ProtocolAdapter):
                 self.tool_policy.validate(
                     tool, self.tool_metadata.get(tool), request.payload.get("arguments", {})
                 )
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise asyncio.TimeoutError()
             exchange = asyncio.create_task(self._exchange(request))
             try:
-                done, _ = await asyncio.wait({exchange}, timeout=self.timeout)
+                done, _ = await asyncio.wait({exchange}, timeout=remaining)
                 if not done:
                     raise asyncio.TimeoutError()
                 response = exchange.result()
@@ -76,6 +85,7 @@ class MCPStdioAdapter(ProtocolAdapter):
                     event_type="mcp.request",
                     outcome=outcome,
                     request_id=request.request_id or "",
+                    tenant_id=request.tenant_id,
                     attributes={
                         "server": self.name,
                         "operation": request.operation,

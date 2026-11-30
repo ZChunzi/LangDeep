@@ -1,3 +1,4 @@
+import asyncio
 import sys
 from pathlib import Path
 
@@ -9,6 +10,61 @@ from langdeep.core.protocols.mcp_stdio import MCPStdioAdapter
 
 pytest.importorskip("mcp")
 SERVER = Path(__file__).resolve().parents[1] / "examples/customer_service_demo/mcp_orders.py"
+
+
+async def test_deadline_cancels_pending_authorization_before_transport():
+    cancelled = asyncio.Event()
+
+    async def authorize(request):
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    audit = InMemoryAuditSink()
+    client = MCPStdioAdapter(
+        "orders", "nonexistent-command", [], timeout=0.05, authorize=authorize, audit_sink=audit
+    )
+    response = await asyncio.wait_for(
+        client.ainvoke(ProtocolRequest(operation="tools/list")), timeout=2
+    )
+    assert response.status_code == 504
+    assert cancelled.is_set()
+    assert [event.outcome for event in audit.list_events()] == ["timeout"]
+
+
+async def test_caller_can_reuse_request_while_authorization_is_pending():
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def authorize(request):
+        started.set()
+        await release.wait()
+        return request.tenant_id == "support"
+
+    audit = InMemoryAuditSink()
+    client = MCPStdioAdapter(
+        "orders", sys.executable, [str(SERVER)], authorize=authorize, audit_sink=audit
+    )
+    request = ProtocolRequest(
+        operation="tools/call",
+        request_id="first",
+        tenant_id="support",
+        payload={"name": "lookup_order", "arguments": {"order_id": "demo-42"}},
+    )
+    first = asyncio.create_task(client.ainvoke(request))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    request.request_id = "second"
+    request.tenant_id = "sales"
+    request.payload["arguments"]["order_id"] = "next-order"
+    release.set()
+    response = await first
+    assert response.payload["structuredContent"]["order_id"] == "demo-42"
+    assert (await client.ainvoke(request)).status_code == 403
+    assert [(e.request_id, e.tenant_id, e.outcome) for e in audit.list_events()] == [
+        ("first", "support", "ok"),
+        ("second", "sales", "denied"),
+    ]
 
 
 async def test_order_lookup():

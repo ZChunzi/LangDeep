@@ -128,8 +128,7 @@ class SQLiteProcessManager(ProcessManager):
         process = self._get(pid)
         if process is None:
             raise KeyError(pid)
-        if process.state == ProcessState.TERMINATED:
-            raise OperationConflict("Cannot update a terminated process")
+        self._require_runnable(process.state)
         if waiting:
             process.state = ProcessState.AWAITING_HUMAN
         elif process.state == ProcessState.AWAITING_HUMAN:
@@ -193,9 +192,25 @@ class SQLiteProcessManager(ProcessManager):
                 )
                 self._event(db, key, "approved", actor)
 
-    def execute(self, key, submit, *, lookup=None):
-        """submit(key, approved_command) must honor the selected external recovery contract."""
+    @staticmethod
+    def _require_runnable(state):
+        if state not in (ProcessState.ACTIVE, ProcessState.AWAITING_HUMAN):
+            raise OperationConflict(f"Process is {state.value}")
+
+    def execute(self, key, submit, *, lookup=None, process_id=None):
+        """Claim a dispatch before calling submit(key, approved_command).
+
+        When a process ID is supplied, a pause or termination committed before this
+        claim prevents dispatch. In-flight operations can still record their receipts.
+        """
         with self.transaction() as db:
+            if process_id is not None:
+                process = db.execute(
+                    "SELECT document FROM processes WHERE pid=?", (process_id,)
+                ).fetchone()
+                if process is None:
+                    raise KeyError(process_id)
+                self._require_runnable(ProcessState(json.loads(process["document"])["state"]))
             row = db.execute("SELECT * FROM operations WHERE key=?", (key,)).fetchone()
             if row is None or row["status"] == "pending":
                 raise PermissionError("Approval required")

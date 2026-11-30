@@ -5,8 +5,10 @@ import inspect
 import os
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
+from uuid import uuid4
 
 from langgraph.graph import StateGraph, END, START
 from langgraph.graph.message import add_messages
@@ -149,6 +151,8 @@ class FlowOrchestrator:
         else:
             self._checkpointer = None
 
+        self._owns_checkpointer = enable_checkpoint and checkpointer is None
+
         # Memory backend (optional, for conversation persistence)
         self._memory_backend: Optional[Any] = None
         if memory is not None:
@@ -179,7 +183,7 @@ class FlowOrchestrator:
         # Cached registrations
         self._cached_agents: Optional[List[Dict]] = None
         self._cached_targets: Optional[List[str]] = None
-        self._custom_nodes = custom_nodes or {}
+        self._custom_nodes = dict(custom_nodes or {})
 
         # Template support
         self._templates: Optional[TemplateLoader] = None
@@ -226,6 +230,28 @@ class FlowOrchestrator:
 
     # ── Public API ────────────────────────────────────────────────────────────
 
+    @contextmanager
+    def _checkpoint_options(self, initial):
+        if not self._checkpointer or not _is_langgraph_compiled_state_graph(self._graph):
+            yield {}
+            return
+
+        context = initial["task_context"]
+        thread_id = _context_value(context, "thread_id")
+        anonymous = thread_id is None
+        if anonymous:
+            thread_id = uuid4().hex
+            if not self._owns_checkpointer:
+                # Let callers locate checkpoints kept by a supplied saver.
+                context["thread_id"] = thread_id
+        try:
+            yield {"config": {"configurable": {"thread_id": thread_id}}}
+        finally:
+            if anonymous and self._owns_checkpointer:
+                delete = getattr(self._checkpointer, "delete_thread", None)
+                if delete is not None:
+                    delete(thread_id)
+
     def invoke(
         self,
         user_input: Any,
@@ -253,7 +279,8 @@ class FlowOrchestrator:
                 "langdeep.invoke",
                 {"langdeep.mode": "sync", "langdeep.input_preview": input_preview},
             ) as span:
-                result = self._graph.invoke(initial)
+                with self._checkpoint_options(initial) as options:
+                    result = self._graph.invoke(initial, **options)
                 span.set_attribute("langdeep.status", "success")
             result = self._after_execution(result)
             logger.info("Orchestrator invoke complete")
@@ -292,9 +319,11 @@ class FlowOrchestrator:
                 {"langdeep.mode": "async", "langdeep.input_preview": input_preview},
             ) as span:
                 graph_ainvoke = getattr(self._graph, "ainvoke", None)
-                if callable(graph_ainvoke) and _should_use_native_async(self._graph):
-                    result = await graph_ainvoke(initial)
-                elif _is_langgraph_compiled_state_graph(self._graph):
+                compiled = _is_langgraph_compiled_state_graph(self._graph)
+                if callable(graph_ainvoke) and (self._checkpointer or not compiled):
+                    with self._checkpoint_options(initial) as options:
+                        result = await graph_ainvoke(initial, **options)
+                elif compiled:
                     result = await self._arun_compiled_graph_equivalent(initial)
                 else:
                     result = self._graph.invoke(initial)
@@ -335,14 +364,35 @@ class FlowOrchestrator:
                 "langdeep.invoke",
                 {"langdeep.mode": "stream", "langdeep.input_preview": input_preview},
             ) as span:
-                if callable(graph_astream) and _should_use_native_async(self._graph):
+                compiled = _is_langgraph_compiled_state_graph(self._graph)
+                if self._checkpointer and compiled:
+                    # Observe the graph's reduced state for the same invocation,
+                    # including any history restored from the checkpoint.
+                    with self._checkpoint_options(initial) as options:
+                        stream = graph_astream(initial, stream_mode=["updates", "values"], **options)
+                        final_state = None
+                        try:
+                            async for mode, chunk in stream:
+                                if mode == "values":
+                                    final_state = chunk
+                                else:
+                                    chunk_count += 1
+                                    yield chunk
+                        finally:
+                            await stream.aclose()
+                        if final_state is not None:
+                            self._after_execution(final_state)
+                    span.set_attribute("langdeep.status", "success")
+                    return
+
+                if callable(graph_astream) and not compiled:
                     async for chunk in graph_astream(initial, **kwargs):
                         chunk_count += 1
                         yield chunk
                     span.set_attribute("langdeep.status", "success")
                     return
 
-                if _is_langgraph_compiled_state_graph(self._graph):
+                if compiled:
                     async for chunk in self._astream_compiled_graph_equivalent(initial):
                         chunk_count += 1
                         yield chunk
@@ -585,6 +635,13 @@ class FlowOrchestrator:
         return graph.compile()
 
     def _wrap_graph_node(self, node_name: str, node_fn: Callable) -> Callable:
+        if inspect.iscoroutinefunction(node_fn) or inspect.iscoroutinefunction(getattr(node_fn, "__call__", None)):
+            async def traced_async_node(state):
+                with self._node_span(node_name):
+                    return await node_fn(state)
+
+            return traced_async_node
+
         def traced_node(state: Dict[str, Any]) -> Dict[str, Any]:
             return self._run_traced_node(node_name, node_fn, state)
 
@@ -620,6 +677,11 @@ class FlowOrchestrator:
         return self._run_traced_node(node_name, node_fn, state)
 
     def _run_traced_node(self, node_name: str, node_fn: Callable, state: Dict[str, Any]) -> Dict[str, Any]:
+        with self._node_span(node_name):
+            return node_fn(state)
+
+    @contextmanager
+    def _node_span(self, node_name):
         started = time.monotonic()
         status = "success"
         self._metrics.counter("orchestrator.node.calls", tags={"node": node_name})
@@ -628,9 +690,8 @@ class FlowOrchestrator:
                 "langdeep.node",
                 {"langdeep.node": node_name},
             ) as span:
-                result = node_fn(state)
+                yield
                 span.set_attribute("langdeep.status", "success")
-                return result
         except Exception:
             status = "failure"
             self._metrics.counter("orchestrator.node.errors", tags={"node": node_name})
@@ -1037,11 +1098,6 @@ def _is_langgraph_compiled_state_graph(graph: Any) -> bool:
         graph_type.__module__ == "langgraph.graph.state"
         and graph_type.__name__ == "CompiledStateGraph"
     )
-
-
-def _should_use_native_async(graph: Any) -> bool:
-    """Use custom async graph APIs, but avoid LangGraph sync-node async hangs."""
-    return not _is_langgraph_compiled_state_graph(graph)
 
 
 def _is_message_sequence(value: Any) -> bool:

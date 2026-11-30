@@ -5,6 +5,7 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import asyncio
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from langdeep import FlowOrchestrator, ExecutionPolicy, RoutingStrategy
@@ -427,14 +428,15 @@ def test_error_on_invoke():
         pass
 
 
-def test_durable_confirmation_contract_across_entrypoints(tmp_path):
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_durable_confirmation_contract_across_entrypoints(tmp_path, checkpoint):
     from langdeep.core.process import SQLiteProcessManager
 
     manager = SQLiteProcessManager(tmp_path / "contract.db")
     snapshots = []
     for mode in ("invoke", "ainvoke", "astream"):
         process = manager.create("approval")
-        flow = orch(routing_strategy=ToPlanner(), process_manager=manager)
+        flow = orch(routing_strategy=ToPlanner(), process_manager=manager, enable_checkpoint=checkpoint)
         args = {"context": {"process_id": process.pid},
                 "workflow_plan": [{"id": "refund", "agent": "test_echo", "requires_confirmation": True}]}
         if mode == "invoke":
@@ -480,3 +482,53 @@ def test_approved_operation_via_orchestrator(tmp_path):
     workflow(reopened).invoke("refund", **args)
     assert calls == [key]
     assert reopened.get_process(process.pid).state == ProcessState.ACTIVE
+
+
+def test_default_checkpoint_isolates_anonymous_requests():
+    flow = orch(enable_checkpoint=True)
+    flow.invoke("first")
+    result = flow.invoke("second")
+    assert [msg.content for msg in result["messages"] if isinstance(msg, HumanMessage)] == ["second"]
+    assert list(flow._checkpointer.list(None)) == []
+
+
+async def test_checkpoint_thread_shared_across_entrypoints():
+    from langgraph.checkpoint.memory import MemorySaver
+
+    saver = MemorySaver()
+    flow = orch(checkpointer=saver)
+    result = flow.invoke("turn one")
+    thread_id = result["task_context"]["thread_id"]
+    context = {"thread_id": thread_id}
+    await flow.ainvoke("turn two", context=context)
+    chunks = [chunk async for chunk in flow.astream("turn three", context=context)]
+    assert any("supervisor" in chunk for chunk in chunks)
+    saved = await flow.graph.aget_state({"configurable": context})
+    assert [m.content for m in saved.values["messages"] if isinstance(m, HumanMessage)] == [
+        "turn one", "turn two", "turn three"
+    ]
+    assert not saved.next
+
+
+async def test_checkpointed_stream_with_async_node_saves_completed_process():
+    from langdeep.core.process import ProcessManager
+
+    manager = ProcessManager()
+    process = manager.create("review")
+
+    class ReviewRoute(RoutingStrategy):
+        def route(self, user_input, agents):
+            return "review"
+
+    async def review(state):
+        await asyncio.sleep(0)
+        return {"agent_results": {"review": "completed"}}
+
+    nodes = {"review": review}
+    flow = orch(enable_checkpoint=True, custom_nodes=nodes, routing_strategy=ReviewRoute(),
+                process_manager=manager)
+    context = {"process_id": process.pid, "thread_id": "review-thread"}
+    chunks = [chunk async for chunk in flow.astream("review", context=context)]
+    assert any("review" in chunk for chunk in chunks)
+    assert manager.get_process(process.pid).snapshot["agent_results"]["review"] == "completed"
+    assert nodes == {"review": review}

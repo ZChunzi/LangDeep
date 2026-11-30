@@ -25,7 +25,7 @@ python examples/customer_service_demo/evaluate.py --repeats 3
 
 | Python | LangGraph | langchain-openai | 编排与模型契约 |
 |---|---|---|---|
-| 3.12.14 | 1.2.23 | 1.8.4 | 48 项通过 |
-| 3.12.14 | 1.2.24 | 1.8.5 | 48 项通过 |
+| 3.12.14 | 1.2.23 | 1.8.4 | 52 项通过 |
+| 3.12.14 | 1.2.24 | 1.8.5 | 52 项通过 |
 
 [示例使用说明](../../examples/customer_service_demo/README.md)包含执行命令、人工审批入口和外部服务幂等约定。本地任务编号用于关联实现与验收。
